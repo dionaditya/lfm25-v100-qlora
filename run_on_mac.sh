@@ -5,8 +5,9 @@
 #     https://huggingface.co/dionaditya/lfm25-8b-a1b-qlora-cot-code
 #
 # The script checks the toolchain, fetches the smallest useful quant
-# (Q4_K_M, 5.1 GB), verifies its sha256 and its GGUF header, then starts either
-# an interactive chat or an OpenAI-compatible server.
+# (Q4_K_M, 4.9 GiB), verifies its sha256 and its GGUF header, then starts either
+# an interactive chat or an [OI]-compatible server. Context defaults to 32k and
+# sampling to the LFM2.5 card's recommendation (temp 0.2 / top_k 80 / rep 1.05).
 #
 #   ./run_on_mac.sh                    # download if needed, then chat
 #   ./run_on_mac.sh --serve            # OpenAI-compatible server on :8080
@@ -26,7 +27,17 @@ HUB="${LFM_HUB:-https://huggingface.co}"
 QUANT="Q4_K_M"
 DIR="$HOME/models/lfm25-ft"
 PORT=8080
-CTX=4096
+# 32k is the practical ceiling for this adapter: it was trained at 2048 and
+# 8k-16k is already extrapolation. The base declares 128k and KV is cheap
+# (12 KiB/token here - only 6 of 24 layers are full_attention), but quality
+# degrades well before the window does. Raise with --ctx if you must.
+CTX=32768
+# Sampling defaults from the LFM2.5 model card. llama.cpp ships temp 0.8 /
+# top_k 40 / rep 1.0, which sends this reasoning model into long  thinking
+# rambles that never reach the answer.
+TEMP=0.2
+TOP_K=80
+REP_PENALTY=1.05
 MODE="chat"          # chat | serve | check
 WAIT=0
 NO_DOWNLOAD=0
@@ -119,7 +130,7 @@ sha256_of() {
 }
 
 human_size() {
-  # bytes -> "5.1 GB" (decimal, like the Hub)
+  # bytes -> "5.2 GB" (decimal, like the Hub)
   awk -v b="$1" 'BEGIN{ split("B KB MB GB TB",u," "); i=1;
     while (b>=1000 && i<5) { b/=1000; i++ }
     printf (i==1 ? "%d %s\n" : "%.1f %s\n"), b, u[i] }'
@@ -294,8 +305,20 @@ probe_help() {
   printf '%s' "$h"
 }
 
+# Sampling flags, emitted only for options this llama.cpp build actually has.
+# llama.cpp ships temp 0.8 / top_k 40 / rep 1.0; on a reasoning model that
+# rambles in  thinking those defaults never reach the answer. Liquid's card
+# recommends temp 0.2 / top_k 80 / repetition_penalty 1.05 for LFM2.5.
+sampling_flags() {
+  local help="$1" out=""
+  case "$help" in *"--repeat-penalty"*) out="$out --repeat-penalty $REP_PENALTY" ;; esac
+  case "$help" in *"--top-k"*)          out="$out --top-k $TOP_K" ;; esac
+  case "$help" in *"--temp,"*|*"--temp "*) out="$out --temp $TEMP" ;; esac
+  printf '%s' "$out"
+}
+
 run_chat() {
-  local help conv="" ngl="" fa="" single=""
+  local help conv="" ngl="" fa="" single="" samp=""
   help="$(probe_help)"
   # llama.cpp renamed the conversation flags: -cnv disappeared, -no-cnv became
   # -st/--single-turn. Probe instead of assuming.
@@ -303,34 +326,38 @@ run_chat() {
   case "$help" in *"-ngl"*) ngl="-ngl 99" ;; esac
   case "$help" in *"-fa,"*|*"-fa "*) fa="-fa on" ;; esac
   case "$help" in *"-no-cnv"*) single="-no-cnv" ;; *"-st,"*) single="-st" ;; esac
+  samp="$(sampling_flags "$help")"
 
   info "chatting with $(basename "$MODEL_PATH")"
   dim "flags: ${ngl:-} ${fa:-} ${conv:-} ${single:-}"
+  dim "sampling: temp $TEMP, top_k $TOP_K, repeat_penalty $REP_PENALTY"
   echo
   # shellcheck disable=SC2086
   if [ -n "$PROMPT" ]; then
-    exec llama-cli -m "$MODEL_PATH" -c "$CTX" $ngl $fa $conv $single -p "$PROMPT"
+    exec llama-cli -m "$MODEL_PATH" -c "$CTX" $ngl $fa $conv $single $samp -p "$PROMPT"
   else
-    exec llama-cli -m "$MODEL_PATH" -c "$CTX" $ngl $fa $conv
+    exec llama-cli -m "$MODEL_PATH" -c "$CTX" $ngl $fa $conv $samp
   fi
 }
 
 run_server() {
-  local help ngl="" fa="" jinja=""
+  local help ngl="" fa="" jinja="" samp=""
   help="$(llama-server --help 2>&1 || true)"
   case "$help" in *"-ngl"*) ngl="-ngl 99" ;; esac
   case "$help" in *"-fa,"*|*"-fa "*) fa="-fa on" ;; esac
   case "$help" in *"--jinja"*) jinja="--jinja" ;; esac
+  samp="$(sampling_flags "$help")"
 
-  info "serving on http://127.0.0.1:$PORT  (OpenAI-compatible: /v1)"
+  info "serving on http://127.0.0.1:$PORT  ([OI]-compatible: /v1)"
   dim "stop with ctrl-c"
+  dim "sampling: temp $TEMP, top_k $TOP_K, repeat_penalty $REP_PENALTY"
   echo
   dim "curl -s http://127.0.0.1:$PORT/v1/chat/completions \\"
   dim "  -H 'Content-Type: application/json' \\"
   dim "  -d '{\"model\":\"lfm25\",\"messages\":[{\"role\":\"user\",\"content\":\"reverse a string in python\"}]}'"
   echo
   # shellcheck disable=SC2086
-  exec llama-server -m "$MODEL_PATH" -c "$CTX" $ngl $fa $jinja \
+  exec llama-server -m "$MODEL_PATH" -c "$CTX" $ngl $fa $jinja $samp \
        --host 127.0.0.1 --port "$PORT"
 }
 
@@ -425,7 +452,7 @@ need_gb=$(( ($(wc -c < "$MODEL_PATH" | tr -d ' ') + 1000000000) / 1000000000 + 2
 have_gb="$(ram_gb)"
 if [ "$have_gb" -gt 0 ] && [ "$need_gb" -gt "$have_gb" ]; then
   warn "model needs ~${need_gb} GB resident, this Mac has ${have_gb} GB — expect swapping"
-  dim "consider --quant Q4_K_M (5.1 GB) instead"
+  dim "consider --quant Q4_K_M (5.2 GB) instead"
 fi
 
 case "$MODE" in

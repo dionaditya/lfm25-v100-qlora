@@ -141,6 +141,31 @@ found commitpackft.py`. Load the repo's raw JSONL instead:
 `Repo id must use alphanumeric chars...` before any network call (strip it), then a private repo
 gives `FileNotFoundError: datasets/<repo>/<file>`. Export `HF_TOKEN` for `angrygiraffe/`.
 
+**8. `pip install -r llama.cpp/requirements.txt` destroys the training venv.**
+This ran at the GGUF stage and downgraded `transformers` 5.27.1 → 4.57.6 while replacing
+`torch 2.7.1+cu126` with a CPU wheel. transformers 4.x has no `lfm2_moe` in `CONFIG_MAPPING`, so
+the converter died with a misleading tokenizer error:
+
+```
+ValueError: Tokenizer class TokenizersBackend does not exist or is not currently imported.
+```
+
+and an earlier `WARNING:hf-to-gguf:Failed to load model config ... model type `lfm2_moe` but
+Transformers does not recognize this architecture`. The conversion then proceeded with **wrong
+arch metadata** (no `max_position_embeddings`, `Unknown RoPE type: default`) before failing.
+
+`convert_hf_to_gguf.py` only needs `gguf`, `numpy`, `sentencepiece`, `protobuf` — all already in
+the venv. `build_gguf.sh` now does an import check instead of installing the requirements file.
+If you did hit this, restore the training stack before converting:
+
+```bash
+python -m pip install --index-url https://download.pytorch.org/whl/cu126 "torch==2.7.1" "torchvision==0.22.1"
+python -m pip install "transformers==5.27.1"
+```
+
+Re-converting after the fix produced a valid 16.9 GB f16 GGUF (256 tensors) and a working
+Q4_K_M that loads in llama.cpp at 17.5 tok/s generation.
+
 ---
 
 ## LoRA target discovery, not a Llama module list
@@ -162,18 +187,82 @@ projections.
 
 ## Measured reference (V100 SXM3 32 GB, LFM2.5-8B-A1B, r=16 / alpha=32)
 
+Final run, 1 epoch, `--limit-scale 0.5`:
+
 | metric | value |
 |---|---|
-| seq 2048, bs 1 × grad-accum 8, 4-bit NF4, gradient checkpointing | **17.5 s/step, 617 tok/s** |
-| VRAM | 15.19 GiB allocated, **17.50 GiB peak** of 31.7 |
+| full run wall clock | **2.92 h**, 682 optimizer steps (**15.4 s/step**, 682/682) |
+| peak VRAM | **17.50 GiB** of 31.7 (15.19 GiB allocated) |
 | GPU utilisation | ~53 % — bs 1 under-fills the card |
+| final train loss | **0.8802** |
+| eval loss (287 held-out) | **0.8853**, eval token accuracy 0.7704 |
 | tokenize 5,453 rows | ~20 s |
-| eval 287 rows | 164 s |
+| eval 287 rows | 118 s |
 | merge to FP16 on CPU | **36 s, 15.79 GiB** out, ~40 GiB RAM headroom |
-| 20-step smoke run | train_loss 1.142, eval_loss 1.323, eval token acc 0.725 |
+| GGUF convert (f16) | ~4 min, 16.9 GB, 256 tensors |
+| llama-quantize Q4_K_M | 258 s, 4.9 GiB |
+| inference, greedy fp16 on V100 | **13.0–14.1 tok/s** merged, 16.3–16.7 tok/s base |
+| inference, Q4_K_M via llama.cpp | 40.8 t/s prompt (12-token prompt, mostly overhead), 17.5 t/s generation |
 
-Budget from the measured number, never from a guess: at 617 tok/s and ~1,350 tokens/sample,
-1,450 optimizer steps ≈ 6.8 h.
+Budget from the measured number: at 15.4 s/step, 1,450 optimizer steps ≈ 6.2 h.
+
+---
+
+## Smoke test: what the adapter actually changes
+
+Four prompts, greedy decoding (`do_sample=False`), adapter fused into the base with
+`merge_and_unload()`, fp16 on the V100, both runs on the identical tokenizer and chat template.
+Full outputs in `logs/probe_base.jsonl` / `logs/probe_adapter.jsonl`.
+
+| prompt | base | + adapter | verdict |
+|---|---|---|---|
+| `Return only JSON: the capital of Japan and its population.` | 270 tok, thinks first, JSON buried after the `think` block | **25 tok, clean JSON, no `think` block** | adapter wins |
+| `Write a Python function that returns the second largest number in a list. Handle edge cases.` | still reasoning at the 1600-tok cap, **never emits code** | **emits a correct `O(n)` two-pass function at 1308 tok** | adapter wins |
+| `A train travels 120 km in 1.5 h, then 90 km in 1 h. Average speed?` | correct (84 km/h), 307 tok | correct (84 km/h), 481 tok | tie on accuracy, +57 % tokens |
+| `Say hello in one word.` | ignores the constraint, thinks past the 120-tok cap | identical failure | no change |
+
+Decode rate: **13.0–14.1 tok/s** merged, 16.3–16.7 tok/s base (V100, fp16, greedy).
+
+### Reading it honestly
+
+The adapter reliably improves **when to stop deliberating and emit the required format**. Both
+clear wins are format-compliance wins: JSON-only output and actually producing the code block
+instead of thinking indefinitely.
+
+It does **not** increase capability. The arithmetic prompt is answered correctly by both; the
+trivia constraint is failed by both. That is consistent with the design: 5.70 M trainable
+parameters (0.069 %) on `nn.Linear` modules only, with the 7.75 B expert params frozen. This is a
+style/format/stopping-behaviour adapter, not a capability adapter.
+
+It also costs about **+50 % `think` tokens** on reasoning prompts (307 → 481), so pair it with
+`repetition_penalty 1.05` and `temp 0.2` rather than llama.cpp's defaults — otherwise the longer
+reasoning traces run away inside the `think` block. `run_on_mac.sh` now passes those values.
+
+### Context length: use 8k–16k, declare 32k
+
+The base config declares `max_position_embeddings: 128000`, and KV cache is cheap enough that
+memory is not the limit — only 6 of 24 layers are `full_attention` (the other 18 are double-gated
+convolutions with `conv_L_cache: 3`), so KV costs **12 KiB/token**:
+
+```
+  2,048 tok → 0.02 GiB      32,768 tok → 0.38 GiB
+  8,192 tok → 0.09 GiB     128,000 tok → 1.46 GiB
+```
+
+Prefill is not the limit either (~2 × 1.5 B active params × n FLOPs; a 32k prompt is ~8 s at a
+pessimistic 10 % MFU on a V100).
+
+What limits you is quality. The adapter was trained at `max_seq_len=2048`, so 8k–16k is already
+extrapolation, and long-range retrieval is precisely what a 6-attention-layer / 18-conv-layer
+hybrid is weakest at. 256k is not reachable by turning up a RoPE scale: RoPE scaling only touches
+the 6 attention layers, the conv layers have a fixed 3-token receptive field, no long-context data
+was in training, and llama.cpp's `lfm2moe` graph carries no scaling parameters (the converter warns
+`Unknown RoPE type: default`).
+
+Practical setting: `-c 32768`. Hermes-style agents compact at 75 % of the declared window, so 32k
+gives ~24.5k tokens of real working set while staying near the trained distribution. Going to
+128k+ requires long-context fine-tuning with RoPE scaling enabled *during* training (graduated
+8k → 16k → 32k), not a runtime flag.
 
 ---
 
@@ -220,10 +309,14 @@ and the FP16 merge is 15.79 GiB. The split:
 
 | artifact | size | where |
 |---|---|---|
-| adapter + tokenizer | 22.8 MB | **Hugging Face Hub** (also fits plain git) |
-| merged FP16 | 15.79 GiB | **Hugging Face Hub** (`merged/`) |
-| GGUF F16 / Q4_K_M | 16 GB / 5.1 GB | **Hugging Face Hub** (`gguf/`) |
+| adapter + tokenizer | 21.8 MiB | **Hugging Face Hub**, repo root |
+| merged FP16 | 16.1 GiB | **Hugging Face Hub** (`merged/`, 5 shards) |
+| GGUF f16 / Q4_K_M | 16.2 GiB / 4.9 GiB | **Hugging Face Hub** (`gguf/`) |
 | code, scripts, docs | small | this repository |
+
+Verified on the Hub after upload: 23 files, 37.3 GiB total, `adapter_model.safetensors` present.
+The repo is **private** — anonymous `GET /api/models/...` returns 401, which is also what
+`run_on_mac.sh` probes for.
 
 ```bash
 # pull the whole thing (weights use Xet/LFS, no splitting needed)
@@ -248,7 +341,7 @@ the script refuses to run unauthenticated).
 git clone https://github.com/dionaditya/lfm25-v100-qlora && cd lfm25-v100-qlora
 
 ./run_on_mac.sh --check     # tools, token, and what the Hub actually has
-./run_on_mac.sh             # download Q4_K_M (5.1 GB), verify sha256, chat
+./run_on_mac.sh             # download Q4_K_M (5.2 GB), verify sha256, chat at 32k ctx
 ./run_on_mac.sh --serve     # [OI]-compatible server on 127.0.0.1:8080
 ```
 
@@ -271,15 +364,18 @@ quantizing there means downloading ~5 GB instead of ~16 GB.
 ```bash
 # on the GPU box
 git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
-python -m pip install -r requirements.txt
+# install ONLY the converter deps into the training venv — see pitfall 8 below
+python -m pip install gguf numpy sentencepiece protobuf
 python convert_hf_to_gguf.py ~/lfm25-v100-qlora/out/lfm25-merged \
     --outfile lfm25-ft-f16.gguf --outtype f16
 ./build/bin/llama-quantize lfm25-ft-f16.gguf lfm25-ft-Q4_K_M.gguf Q4_K_M
 
 # on the Mac
 brew install llama.cpp
-llama-cli -m lfm25-ft-Q4_K_M.gguf -p "Write a Python one-liner that reverses a string." -cnv
-llama-server -m lfm25-ft-Q4_K_M.gguf --port 8080      # OpenAI-compatible
+llama-cli -m lfm25-ft-Q4_K_M.gguf -c 32768 \
+    --temp 0.2 --top-k 80 --repeat-penalty 1.05 \
+    -p "Write a Python one-liner that reverses a string."
+llama-server -m lfm25-ft-Q4_K_M.gguf -c 32768 --port 8080      # [OI]-compatible
 ```
 
 Sizes for 8.47 B params, and whether they fit a 16 GB M5:
@@ -289,7 +385,7 @@ Sizes for 8.47 B params, and whether they fit a 16 GB M5:
 | Q8_0 | 8.5 | 9.00 GB | yes |
 | Q6_K | 6.56 | 6.95 GB | yes |
 | Q5_K_M | 5.69 | 6.02 GB | yes |
-| **Q4_K_M** | 4.85 | **5.13 GB** | yes, comfortable |
+| **Q4_K_M** | 4.85 | **5.16 GB** | yes, comfortable |
 | Q3_K_M | 3.91 | 4.14 GB | yes |
 | fp16 merge | 16 | 16.94 GB | needs a 32 GB machine |
 
