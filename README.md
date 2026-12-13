@@ -207,10 +207,34 @@ training. Check composition before raising caps, and confirm a dataset is actual
 out/lfm25-qlora/            adapter_model.safetensors (22.8 MB), tokenizer, train_metrics.json
 out/lfm25-qlora/checkpoint-N/
 out/lfm25-merged/           full FP16 safetensors, 5 shards, 15.79 GiB
+out/gguf/                   lfm25-ft-f16.gguf, lfm25-ft-Q4_K_M.gguf
 ```
 
 Checkpoints use `save_strategy="steps"`, `save_total_limit=2`. Evaluation runs on `valid.jsonl` with
 `assistant_only_loss` when the chat template exposes generation markers.
+
+## Where the artifacts are published
+
+Weights do not belong in git — GitHub caps files at 100 MiB (2 GiB with LFS, 1 GB free LFS storage),
+and the FP16 merge is 15.79 GiB. The split:
+
+| artifact | size | where |
+|---|---|---|
+| adapter + tokenizer | 22.8 MB | **Hugging Face Hub** (also fits plain git) |
+| merged FP16 | 15.79 GiB | **Hugging Face Hub** (`merged/`) |
+| GGUF F16 / Q4_K_M | 16 GB / 5.1 GB | **Hugging Face Hub** (`gguf/`) |
+| code, scripts, docs | small | this repository |
+
+```bash
+# pull the whole thing (weights use Xet/LFS, no splitting needed)
+hf download dionaditya/lfm25-8b-a1b-qlora-cot-code --local-dir ./lfm25-ft
+
+# or just the adapter
+hf download dionaditya/lfm25-8b-a1b-qlora-cot-code adapter_model.safetensors
+```
+
+To publish yourself: `HF_REPO=<user>/<repo> ./upload_hf.sh` (needs `hf auth login` on the box;
+the script refuses to run unauthenticated).
 
 ---
 
