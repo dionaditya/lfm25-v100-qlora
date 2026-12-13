@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # run_on_mac.sh — download and run the LFM2.5-8B-A1B QLoRA fine-tune on macOS.
 #
-# Artefacts live on the Hugging Face Hub (private repo):
+# Artefacts live on a public Hugging Face repo:
 #     https://huggingface.co/dionaditya/lfm25-8b-a1b-qlora-cot-code
+#
+# No token is needed. One is used if present (rate limits, or if the repo is
+# ever made private again).
 #
 # The script checks the toolchain, fetches the smallest useful quant
 # (Q4_K_M, 4.9 GiB), verifies its sha256 and its GGUF header, then starts either
@@ -18,7 +21,7 @@
 #   ./run_on_mac.sh --prompt "..."     # single turn, print and exit
 #
 # Exit codes
-#   0 ok · 2 usage · 3 not authenticated · 4 not on the Hub yet
+#   0 ok · 2 usage · 3 not authorised · 4 not on the Hub yet
 #   5 requested quant missing · 6 download/verify failed · 7 missing dependency
 set -uo pipefail
 
@@ -183,10 +186,9 @@ ensure_token() {
 }
 
 auth_help() {
-  err "This model repo is private, so a Hugging Face token is required."
-  dim "brew install huggingface-cli        # or: pip install 'huggingface_hub[cli]'"
-  dim "hf auth login                        # read token: https://huggingface.co/settings/tokens"
-  dim "then re-run this script."
+  err "The Hub refused the request. This repo is public, so a token is not normally needed."
+  dim "If you have one, set it:  export HF_TOKEN=hf_..."
+  dim "otherwise check connectivity:  curl -sS $HUB/api/models/$REPO"
 }
 
 # ------------------------------------------------------------- prerequisites --
@@ -378,11 +380,12 @@ else
     case "$API_CODE" in
       200) : ;;
       401|403)
-        if [ -z "${HF_TOKEN:-}" ]; then
-          auth_help
-          die 3 "not authenticated (HTTP $API_CODE)"
+        if [ -n "${HF_TOKEN:-}" ]; then
+          die 3 "the Hub rejected your token (HTTP $API_CODE) — check 'hf auth whoami'"
         fi
-        die 3 "token rejected by the Hub (HTTP $API_CODE) — check 'hf auth whoami'" ;;
+        err "the Hub refused anonymous access (HTTP $API_CODE)."
+        dim "this repo is public, so that is unexpected — try again, or set HF_TOKEN."
+        die 3 "not authorised (HTTP $API_CODE)" ;;
       404)    ;;
       *)      warn "Hub API returned HTTP $API_CODE; will try the download anyway" ;;
     esac

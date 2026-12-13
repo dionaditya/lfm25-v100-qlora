@@ -315,8 +315,7 @@ and the FP16 merge is 15.79 GiB. The split:
 | code, scripts, docs | small | this repository |
 
 Verified on the Hub after upload: 23 files, 37.3 GiB total, `adapter_model.safetensors` present.
-The repo is **private** — anonymous `GET /api/models/...` returns 401, which is also what
-`run_on_mac.sh` probes for.
+The repo is **public** — no token is needed to download, and `run_on_mac.sh` works anonymously.
 
 ```bash
 # pull the whole thing (weights use Xet/LFS, no splitting needed)
@@ -345,8 +344,8 @@ git clone https://github.com/dionaditya/lfm25-v100-qlora && cd lfm25-v100-qlora
 ./run_on_mac.sh --serve     # [OI]-compatible server on 127.0.0.1:8080
 ```
 
-`run_on_mac.sh` needs `brew install llama.cpp` and a Hugging Face token
-(`hf auth login`) because the model repo is private. It verifies the GGUF magic and the
+`run_on_mac.sh` needs only `brew install llama.cpp` — the model repo is public, so no token is
+required (one is used if you have it, for rate limits). It verifies the GGUF magic and the
 published sha256 before running, skips the download when the file is already there, and
 prints `--help` with the other options (`--quant`, `--file`, `--wait`, `--prompt`).
 
