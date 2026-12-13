@@ -1,0 +1,20 @@
+# virtualenv / caches
+.venv/
+.hf/
+__pycache__/
+*.pyc
+
+# generated data (rebuild with prepare_v100_data.py)
+data/
+data_smoke/
+
+# training artifacts (too large for git; see RELEASE notes)
+out/*/checkpoint-*/
+out/*/merged/
+out/lfm25-merged/
+*.safetensors
+*.bin
+
+# logs
+logs/
+nohup.out
