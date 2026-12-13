@@ -324,15 +324,22 @@ run_chat() {
   help="$(probe_help)"
   # llama.cpp renamed the conversation flags: -cnv disappeared, -no-cnv became
   # -st/--single-turn. Probe instead of assuming.
-  case "$help" in *"-cnv"*) conv="-cnv" ;; esac
   case "$help" in *"-ngl"*) ngl="-ngl 99" ;; esac
   case "$help" in *"-fa,"*|*"-fa "*) fa="-fa on" ;; esac
-  case "$help" in *"-no-cnv"*) single="-no-cnv" ;; *"-st,"*) single="-st" ;; esac
   samp="$(sampling_flags "$help")"
+
+  # Single-turn ONLY for --prompt. Applying it to interactive chat makes
+  # llama-cli answer once and exit, which is not a chat.
+  if [ -n "$PROMPT" ]; then
+    case "$help" in *"-no-cnv"*) single="-no-cnv" ;; *"-st,"*) single="-st" ;; esac
+  else
+    case "$help" in *"-cnv"*) conv="-cnv" ;; esac
+  fi
 
   info "chatting with $(basename "$MODEL_PATH")"
   dim "flags: ${ngl:-} ${fa:-} ${conv:-} ${single:-}"
   dim "sampling: temp $TEMP, top_k $TOP_K, repeat_penalty $REP_PENALTY"
+  dim "type /exit or Ctrl+C to stop"
   echo
   # shellcheck disable=SC2086
   if [ -n "$PROMPT" ]; then

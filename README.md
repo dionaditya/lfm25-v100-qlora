@@ -388,9 +388,13 @@ Sizes for 8.47 B params, and whether they fit a 16 GB M5:
 | Q3_K_M | 3.91 | 4.14 GB | yes |
 | fp16 merge | 16 | 16.94 GB | needs a 32 GB machine |
 
-Decode is bandwidth-bound, so expect roughly **25-35 tok/s** on M5-class unified memory
-(~150 GB/s) against the V100's 617 tok/s *training* rate — inference and training are not
-comparable numbers.
+Decode is bandwidth-bound. **Measured on an Apple Silicon Mac (M-series, Metal, Q4_K_M,
+llama.cpp b12774): 111.7 tok/s generation, 118.4 tok/s prompt processing.** That is roughly 8×
+the V100's fp16 `transformers` decode (13 tok/s) — different bottleneck entirely, and not
+comparable to the V100's training throughput either.
+
+For reference, the same box measured 17.5 tok/s generation for this Q4_K_M through llama.cpp on
+the V100, so Metal on Apple Silicon beats a Volta SXM3 for single-stream decode here.
 
 Alternative: ship only the 22.8 MB adapter and fuse it on the Mac
 (`mlx_lm.fuse --model LiquidAI/LFM2.5-8B-A1B --adapter-path ./adapter`), which avoids
