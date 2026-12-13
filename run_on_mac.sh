@@ -88,6 +88,12 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+for _v in "$PORT" "$CTX" "$WAIT"; do
+  case "$_v" in
+    ''|*[!0-9]*) die 2 "numeric value expected, got '$_v'" ;;
+  esac
+done
+
 # ------------------------------------------------------------------ helpers --
 hf_token() {
   if [ -n "${HF_TOKEN:-}" ]; then printf '%s' "$HF_TOKEN"; return 0; fi
