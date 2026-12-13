@@ -214,19 +214,57 @@ Checkpoints use `save_strategy="steps"`, `save_total_limit=2`. Evaluation runs o
 
 ---
 
-## Running on Apple Silicon (Mac M5)
+## Running the result on Apple Silicon (Mac M5)
 
-**Inference: yes. This training pipeline: no.**
+**The fine-tune runs fine on Apple Silicon. Only the training pipeline is CUDA-only.**
 
-- The **merged model runs fine** on Apple Silicon through llama.cpp or MLX. Convert with
-  `convert_hf_to_gguf.py` and quantize to `Q4_K_M` (~5 GB) for a 16 GB machine; the fp16 merge at
-  15.79 GiB needs 32 GB+ of unified memory and leaves little headroom.
-- **This QLoRA path does not run on MPS.** bitsandbytes 4-bit is CUDA-first; its Apple Silicon
-  support targets inference, not the QLoRA training path used here (`paged_adamw_8bit`, 4-bit
-  base weights with fp16 adapter gradients). The `sm_70` assertion, `paged_adamw_8bit`, and the
-  `transformers.integrations.moe` patch are all CUDA-specific.
-- For LoRA training on a Mac, use **`mlx-lm`** (`mlx-lm` has its own `lora` subcommand and converts
-  HF weights to MLX format). That is a different trainer, not this repo's scripts.
+Both local runtimes support this architecture natively — verified, not assumed:
+
+- `mlx-lm` ships `mlx_lm/models/lfm2_moe/` (`config.py`, `model.py`)
+- `llama.cpp` has `LLM_ARCH_LFM2MOE` → `"lfm2moe"` in `src/llama-arch.cpp`
+- `gguf` python 0.19.0 declares the `lfm2moe` arch
+
+**Quantize on the GPU box, not on the Mac.** The FP16 merge is 15.79 GiB; converting and
+quantizing there means downloading ~5 GB instead of ~16 GB.
+
+```bash
+# on the GPU box
+git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
+python -m pip install -r requirements.txt
+python convert_hf_to_gguf.py ~/lfm25-v100-qlora/out/lfm25-merged \
+    --outfile lfm25-ft-f16.gguf --outtype f16
+./build/bin/llama-quantize lfm25-ft-f16.gguf lfm25-ft-Q4_K_M.gguf Q4_K_M
+
+# on the Mac
+brew install llama.cpp
+llama-cli -m lfm25-ft-Q4_K_M.gguf -p "Write a Python one-liner that reverses a string." -cnv
+llama-server -m lfm25-ft-Q4_K_M.gguf --port 8080      # OpenAI-compatible
+```
+
+Sizes for 8.47 B params, and whether they fit a 16 GB M5:
+
+| quant | bits | size | 16 GB M5 |
+|---|---:|---:|---|
+| Q8_0 | 8.5 | 9.00 GB | yes |
+| Q6_K | 6.56 | 6.95 GB | yes |
+| Q5_K_M | 5.69 | 6.02 GB | yes |
+| **Q4_K_M** | 4.85 | **5.13 GB** | yes, comfortable |
+| Q3_K_M | 3.91 | 4.14 GB | yes |
+| fp16 merge | 16 | 16.94 GB | needs a 32 GB machine |
+
+Decode is bandwidth-bound, so expect roughly **25-35 tok/s** on M5-class unified memory
+(~150 GB/s) against the V100's 617 tok/s *training* rate — inference and training are not
+comparable numbers.
+
+Alternative: ship only the 22.8 MB adapter and fuse it on the Mac
+(`mlx_lm.fuse --model LiquidAI/LFM2.5-8B-A1B --adapter-path ./adapter`), which avoids
+downloading the merged weights — but it needs the full FP16 base locally, so the quantized
+GGUF path above is lighter end to end.
+
+**Do not try to train with this repo on MPS.** `bitsandbytes` 4-bit training,
+`paged_adamw_8bit`, the `sm_70` assertion and the `transformers.integrations.moe` patch are all
+CUDA-specific. For LoRA training on a Mac use `mlx-lm`'s own `lora` subcommand — a different
+trainer, not a flag.
 
 ---
 
