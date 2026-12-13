@@ -242,6 +242,23 @@ the script refuses to run unauthenticated).
 
 **The fine-tune runs fine on Apple Silicon. Only the training pipeline is CUDA-only.**
 
+### One command
+
+```bash
+git clone https://github.com/dionaditya/lfm25-v100-qlora && cd lfm25-v100-qlora
+
+./run_on_mac.sh --check     # tools, token, and what the Hub actually has
+./run_on_mac.sh             # download Q4_K_M (5.1 GB), verify sha256, chat
+./run_on_mac.sh --serve     # [OI]-compatible server on 127.0.0.1:8080
+```
+
+`run_on_mac.sh` needs `brew install llama.cpp` and a Hugging Face token
+(`hf auth login`) because the model repo is private. It verifies the GGUF magic and the
+published sha256 before running, skips the download when the file is already there, and
+prints `--help` with the other options (`--quant`, `--file`, `--wait`, `--prompt`).
+
+The manual equivalent follows.
+
 Both local runtimes support this architecture natively — verified, not assumed:
 
 - `mlx-lm` ships `mlx_lm/models/lfm2_moe/` (`config.py`, `model.py`)
