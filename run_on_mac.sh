@@ -311,10 +311,10 @@ run_chat() {
 
 run_server() {
   local help ngl="" fa="" jinja=""
-  help="$(llama-cli --help 2>&1 || true)"
+  help="$(llama-server --help 2>&1 || true)"
   case "$help" in *"-ngl"*) ngl="-ngl 99" ;; esac
   case "$help" in *"-fa,"*|*"-fa "*) fa="-fa on" ;; esac
-  case "$(llama-server --help 2>&1 || true)" in *"--jinja"*) jinja="--jinja" ;; esac
+  case "$help" in *"--jinja"*) jinja="--jinja" ;; esac
 
   info "serving on http://127.0.0.1:$PORT  (OpenAI-compatible: /v1)"
   dim "stop with ctrl-c"
@@ -331,7 +331,7 @@ run_server() {
 # --------------------------------------------------------------------- main --
 echo "${C_DIM}LFM2.5-8B-A1B QLoRA — $REPO${C_END}"
 
-check_toolchain || [ "$MODE" = "check" ] || true
+check_toolchain || true
 
 if [ -n "$LOCAL_FILE" ]; then
   [ -s "$LOCAL_FILE" ] || die 5 "no such file: $LOCAL_FILE"
