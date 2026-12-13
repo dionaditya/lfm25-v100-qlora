@@ -38,8 +38,13 @@ echo "== build llama-quantize (this is the only binary we need) =="
 cmake -B build -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release >/dev/null
 cmake --build build --target llama-quantize -j"$(nproc)"
 
-echo "== install converter deps =="
-"$W/.venv/bin/python" -m pip install -q -r requirements.txt
+echo "== converter deps =="
+# NOTE: do NOT `pip install -r llama.cpp/requirements.txt` here — it pins
+# transformers<5 and pulls torch CPU wheels, which breaks the training venv
+# (LFM2.5 needs transformers>=5 for model_type=lfm2_moe). Only gguf/numpy are
+# actually needed by convert_hf_to_gguf.py, and the venv already has them.
+"$W/.venv/bin/python" -c "import gguf, numpy, sentencepiece" 2>/dev/null || \
+  "$W/.venv/bin/python" -m pip install -q gguf numpy sentencepiece protobuf
 
 echo "== convert merged FP16 -> GGUF F16 =="
 "$W/.venv/bin/python" convert_hf_to_gguf.py "$MERGED" \
