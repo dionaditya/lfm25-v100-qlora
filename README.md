@@ -413,3 +413,24 @@ trainer, not a flag.
 Training data comes from the 18 public Hugging Face datasets listed in
 `prepare_v100_data.py::DATASETS`; each carries its own licence. Model weights follow
 `LiquidAI/LFM2.5-8B-A1B`'s LFM Open License v1.0. Check both before redistributing a fine-tune.
+
+---
+
+## Plateau-gated RNN branch (LFM2.5)
+
+Port of `dionaditya/lfm3-plateau` to `Lfm2MoeShortConv`:
+
+- `plateau_rnn_lfm25.py` — grafts an fp32 `hold/reset/cand` Plateau branch + learnable
+  `h_scale` onto all 18 conv layers (226.6 M fp32 params); optional Triton scan with
+  PyTorch fallback; preserves the quantized `in_proj`/`conv`/`out_proj` modules.
+- `train_v100_qlora.py --plateau` — attaches LoRA (excluding `plateau_proj`), keeps the
+  Plateau branch trainable, saves `plateau_state.pt` + `plateau_config.json` next to every
+  checkpoint, adapter and merged model.
+- `load_plateau_model.py` — inference loader for base/merged + adapter + `plateau_state.pt`.
+- `prepare_v100_data.py` — registry entries for the six beatsprom 2026 suites
+  (`beatsprom_gpu_kernel`, `beatsprom_ebpf_xdp`, `beatsprom_llvm_mlir`,
+  `beatsprom_cuda_triton`, `beatsprom_rtl_verilog`, `beatsprom_swe_refactor`).
+- `finish_plateau.sh` — unattended chain on the GPU box: train -> merge -> HF upload ->
+  verify -> Telegram progress -> CloudRift terminate.
+
+Trained model: https://huggingface.co/dionaditya/lfm25-8b-a1b-plateau-qlora-beatsprom
