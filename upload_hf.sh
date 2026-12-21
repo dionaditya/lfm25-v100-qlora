@@ -16,6 +16,9 @@ set -Eeuo pipefail
 
 W="${W:-$HOME/lfm25-v100-qlora}"
 REPO="${HF_REPO:?set HF_REPO=<username>/<repo-name>}"
+if [ -z "${HF_TOKEN:-}" ] && [ -s "$HOME/.hf_token" ]; then
+  export HF_TOKEN="$(cat "$HOME/.hf_token")"
+fi
 VENV="$W/.venv"
 LOG="$W/logs/upload_hf.log"
 
