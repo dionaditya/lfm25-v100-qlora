@@ -44,9 +44,9 @@ echo "== create repo (idempotent) =="
 # public repo, and note --exist-ok never flips the visibility of a repo that
 # already exists (use the Hub UI or `hf repos` for that).
 if [ "${HF_PRIVATE:-1}" = "0" ]; then
-  "$VENV/bin/hf" repo create "$REPO" --repo-type model --public --exist-ok
+  "$VENV/bin/hf" repos create "$REPO" --type model --public --exist-ok
 else
-  "$VENV/bin/hf" repo create "$REPO" --repo-type model --private --exist-ok
+  "$VENV/bin/hf" repos create "$REPO" --type model --private --exist-ok
 fi
 
 # ---------------------------------------------------------------- model card
