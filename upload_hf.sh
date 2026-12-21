@@ -56,129 +56,123 @@ tags:
   - qlora
   - lora
   - peft
+  - plateau
+  - rnn
+  - recurrent
   - trl
   - sft
   - moe
   - lfm2
   - code
   - chain-of-thought
+  - cuda
+  - triton
+  - ebpf
+  - llvm
+  - verilog
 license: other
 license_name: lfm-open-license-v1.0
 language:
   - en
 ---
 
-# LFM2.5-8B-A1B QLoRA — code / CoT / tool-calling SFT
+# LFM2.5-8B-A1B QLoRA + Plateau-gated RNN — autonomous systems code SFT
 
-A LoRA adapter for [`LiquidAI/LFM2.5-8B-A1B`](https://huggingface.co/LiquidAI/LFM2.5-8B-A1B),
+A LoRA adapter plus a **Plateau-gated recurrent state branch** grafted onto every
+short-conv layer of [`LiquidAI/LFM2.5-8B-A1B`](https://huggingface.co/LiquidAI/LFM2.5-8B-A1B),
 trained with QLoRA (4-bit NF4) on a single **NVIDIA V100 SXM3 32 GB**.
 
 Training code: <https://github.com/dionaditya/lfm25-v100-qlora>
+
+## Plateau RNN branch
+
+Ported from the LFM3 plateau work (github.com/dionaditya/lfm3-plateau) to
+`Lfm2MoeShortConv`. Each of the 18 conv layers gets an fp32 projection producing
+`hold`, `reset`, `cand` and a learnable `h_scale`:
+
+    h_t = hold_t * h_{t-1} + (1 - hold_t) * tanh(cand_t + 0.25 * reset_t * h_{t-1})
+    y   = C * (conv_out + h_scale * h_seq)
+
+At `h_scale = 0` the layer is numerically identical to the original conv layer.
+The branch is saved separately as `plateau_state.pt` (566 MB, fp32) plus
+`plateau_config.json`; loading requires `plateau_rnn_lfm25.graft_plateau()` and
+`load_plateau_state()` from the training repo (see `load_plateau_model.py`).
 
 ## What was trained
 
 | | |
 |---|---|
-| Base model | `LiquidAI/LFM2.5-8B-A1B` (8.47 B total, ~1 B active per token) |
-| Method | QLoRA — 4-bit NF4 double-quant base, fp16 compute, LoRA r=16 / alpha=32 |
-| Trainable params | 5.70 M / 8.25 B (**0.069 %**) |
-| Adapter size | 22.8 MB |
-| Target modules | auto-discovered from `nn.Linear` leaves: `out_proj` ×24, `in_proj` ×18, `q_proj`/`k_proj`/`v_proj` ×6 each, `w1`/`w2`/`w3` ×2 each (66 modules) |
+| Base model | `LiquidAI/LFM2.5-8B-A1B` (8.47 B total) |
+| Method | QLoRA 4-bit NF4 + LoRA r=16 / alpha=32 + fp32 Plateau branch (18 conv layers, 226.6 M params) |
+| Trainable params | see `train_metrics.json` (LoRA 5.70 M + Plateau 226.6 M) |
+| Target modules | 66 `nn.Linear` leaves: `out_proj` x24, `in_proj` x18, `q_proj`/`k_proj`/`v_proj` x6 each, `w1`/`w2`/`w3` x2 each |
 | Sequence length | 2048 |
-| Batch | 1 × grad-accum 8, gradient checkpointing |
+| Batch | 1 x grad-accum 8, gradient checkpointing |
 | Optimiser | `paged_adamw_8bit`, lr 1.5e-5, cosine, warmup 3 %, `max_grad_norm 0.3` |
 | Precision | fp16 (Volta has no native bf16), SDPA attention |
-| Epochs | 1 |
-| Train / valid | 5,453 / 287 conversations |
+| Train / valid | 6,365 / 335 conversations |
 
-### Important: the MoE experts are frozen
+### The MoE experts are frozen
 
-`LFM2.5-8B-A1B` stores each layer's 32 experts as 3-D `nn.Parameter` tensors
-(`experts.gate_up_proj [32, 3584, 2048]`, `experts.down_proj [32, 2048, 1792]`).
-bitsandbytes only quantizes `nn.Linear`, so those **7.75 B expert params stay fp16
-(14.44 GiB)** and receive no LoRA adapters. This adapter shifts style, format and
-instruction-following; it does not specialise the experts.
+The 32 experts per MoE layer are 3-D `nn.Parameter` tensors that bitsandbytes
+cannot quantize and LoRA cannot adapt; they stay fp16 (14.44 GiB). Only the dense
+projections and the grafted Plateau branch are trained.
 
-## Data
+## Data (beatsprom autonomous systems suites, 2026)
 
-18 public Hugging Face datasets, normalised to chat format, SHA-256 deduplicated,
-`<think>` blocks capped at 384 tokens, sequences bounded at 2048:
+| dataset | rows kept | format |
+|---|---:|---|
+| beatsprom/autonomous-gpu-kernel-triton-cuda-suite-2026 | 2,000 | messages |
+| beatsprom/autonomous-linux-kernel-ebpf-xdp-suite | 1,500 | messages |
+| beatsprom/autonomous-llvm-mlir-compiler-suite | 1,500 | messages |
+| beatsprom/cuda-triton-gpu-kernels-2026 | 800 | DPO -> chosen side, SFT |
+| beatsprom/semiconductor-rtl-verilog-chip-design-2026 | 800 | prompt/thought/chosen |
+| beatsprom/swe-bench-multi-file-refactoring-sft-dpo-2026 | 100 | prompt/thought/chosen |
 
-code instructions (SmartCode-Fable CoT, react-code-instructions, html-css-js-cot,
-CoT_code_instruction, vulcan, WebDev, Next.js, maple, 3dcodeverse),
-reasoning (COT-Dataset-Math, CoT-Physics, Supra-Reasoning-CoT, codeforces-cots),
-agents and tools (agentic-coding-trajectories, qwen3.5-toolcalling, hermes-agent-NoCOT),
-and file-editing commits (commitpackft: TypeScript/JSX/JS/HTML).
-
-Built at `--limit-scale 0.5` (half of each per-dataset cap).
+Normalised to chat format, assistant-only loss, sequences bounded at 2048 tokens
+(think blocks capped at 384). 6,700 unique rows, 0 duplicates; ~10 % of rows are
+truncated at the 2048 cap.
 
 ## Results
 
 | metric | value |
 |---|---|
 | final train loss | see `train_metrics.json` |
-| eval loss (287 held-out) | see `train_metrics.json` |
-| peak VRAM | 17.50 GiB of 31.7 |
-| throughput | 17.5 s/step, 617 tok/s |
+| eval loss (335 held-out) | see `train_metrics.json` |
+| peak VRAM | see `train_metrics.json` (~19.5 GiB in smoke) |
+| throughput | ~85 s/optimizer step at seq 2048, bs 1 x ga 8 |
 
 ## Usage
 
 ```python
-from peft import PeftModel
-from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
-import torch
-
-base = "LiquidAI/LFM2.5-8B-A1B"
-bnb = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
-                         bnb_4bit_compute_dtype=torch.float16,
-                         bnb_4bit_use_double_quant=True)
-tok = AutoTokenizer.from_pretrained(base)
-model = AutoModelForCausalLM.from_pretrained(
-    base, quantization_config=bnb, dtype=torch.float16,
-    attn_implementation="sdpa", device_map={"": 0})
-model = PeftModel.from_pretrained(model, "<this-repo>")
-
-msgs = [{"role": "user", "content": "Write a Python one-liner that reverses a string."}]
-ids = tok.apply_chat_template(msgs, add_generation_prompt=True,
-                              return_tensors="pt", return_dict=True).to("cuda")
-out = model.generate(**ids, max_new_tokens=256, do_sample=False,
-                     temperature=None, top_p=None, top_k=None)
-print(tok.decode(out[0][ids["input_ids"].shape[-1]:], skip_special_tokens=True))
-```
-
-On Volta you must also disable hub kernels and patch the MoE dispatcher:
-
-```bash
-export USE_HUB_KERNELS=0
-```
-
-```python
-from transformers.integrations import moe as _moe
-_moe._cuda_strategy = lambda device, _bw=900e9: (_bw, False)
-_moe._DEVICE_STRATEGIES["cuda"] = _moe._cuda_strategy
-model.config._experts_implementation = "eager"
+import sys; sys.path.insert(0, "<clone of lfm25-v100-qlora>")
+from load_plateau_model import load_plateau_model
+model, tok = load_plateau_model(adapter_dir="<this-repo>", load_in_4bit=True)
 ```
 
 ## Files
 
 ```
-adapter_model.safetensors     LoRA weights (22.8 MB)
+adapter_model.safetensors     LoRA weights
 adapter_config.json
+plateau_state.pt              Plateau RNN branch (fp32, 566 MB) -- REQUIRED
+plateau_config.json
 tokenizer.json, tokenizer_config.json, chat_template.jinja
 train_metrics.json
-merged/                       full FP16 model (15.79 GiB), if uploaded
-gguf/                         GGUF F16 + Q4_K_M for llama.cpp / MLX, if uploaded
+merged/                       full FP16 merge + plateau_state.pt, if uploaded
 ```
 
 ## Licence
 
-Base weights: LFM Open License v1.0. Training data: each source dataset's own licence.
-Check both before redistributing.
+Base weights: LFM Open License v1.0. Training data: each beatsprom dataset's own
+licence (Apache-2.0 for the three autonomous suites). Check both before redistributing.
 MD
 
 echo "== upload adapter (repo root) =="
-if [ -d "$W/out/lfm25-qlora" ]; then
-  "$VENV/bin/hf" upload "$REPO" "$W/out/lfm25-qlora" . --repo-type model \
+ADAPTER_DIR="${ADAPTER_DIR:-$W/out/lfm25-qlora}"
+MERGED_DIR="${MERGED_DIR:-$W/out/lfm25-merged}"
+if [ -d "$ADAPTER_DIR" ]; then
+  "$VENV/bin/hf" upload "$REPO" "$ADAPTER_DIR" . --repo-type model \
     --exclude "checkpoint-*"
 else
   echo "  adapter dir missing, skipped"
@@ -188,8 +182,8 @@ echo "== upload model card =="
 "$VENV/bin/hf" upload "$REPO" "$CARD" README.md --repo-type model
 
 echo "== upload merged FP16 =="
-if [ -d "$W/out/lfm25-merged" ]; then
-  "$VENV/bin/hf" upload "$REPO" "$W/out/lfm25-merged" merged --repo-type model
+if [ -d "$MERGED_DIR" ]; then
+  "$VENV/bin/hf" upload "$REPO" "$MERGED_DIR" merged --repo-type model
 else
   echo "  merged dir missing, skipped"
 fi
