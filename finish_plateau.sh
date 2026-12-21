@@ -19,10 +19,13 @@ export HF_HOME="$W/.hf"
 cd "$W"
 
 say "=== plateau chain started (pid $$) ==="
+TRAIN_STEPS="${TRAIN_STEPS:-60}"
+EVAL_STEPS="${EVAL_STEPS:-30}"
+SAVE_STEPS="${SAVE_STEPS:-30}"
 tg "LFM2.5-8B-A1B Plateau RNN retrain STARTED
 base: LiquidAI/LFM2.5-8B-A1B
 datasets: 6 beatsprom suites, 6700 rows (6365 train / 335 valid)
-V100 SXM3 32GB; 500 steps planned; ETA ~12 h
+V100 SXM3 32GB; ${TRAIN_STEPS} steps planned; ETA ~1.5-2 h
 box: 66.172.10.138 (CloudRift, \$0.278/h)"
 
 # ---- periodic progress reporter -------------------------------------------
@@ -30,7 +33,7 @@ box: 66.172.10.138 (CloudRift, \$0.278/h)"
   while true; do
     sleep 1800
     grep -q "CHAIN_TRAIN_DONE" "$LOG" 2>/dev/null && break
-    line=$(tr '\r' '\n' < logs/train.log 2>/dev/null | grep -oE "[0-9]+/500 \[[^]]*\]" | tail -1)
+    line=$(tr '\r' '\n' < logs/train.log 2>/dev/null | grep -oE "[0-9]+/[0-9]+ \[[^]]*\]" | tail -1)
     loss=$(tr '\r' '\n' < logs/train.log 2>/dev/null | grep -oE "'loss': '[0-9.]+'" | tail -1)
     vram=$(tr '\r' '\n' < logs/train.log 2>/dev/null | grep -oE "vram step=[0-9]+ alloc=[0-9.]+GiB[^$]*" | tail -1)
     [ -n "$line$loss" ] && tg "PROGRESS $(date -u +%H:%M) UTC
@@ -42,10 +45,10 @@ ${vram:-}"
 WATCHER=$!
 
 # ---- 1. train --------------------------------------------------------------
-say "starting training (500 steps)"
+say "starting training (${TRAIN_STEPS} steps, eval every ${EVAL_STEPS})"
 OUT_DIR="$W/out/lfm25-qlora" \
 MERGED_DIR="$W/out/lfm25-merged" \
-MAX_SEQ_LEN=2048 MAX_STEPS=500 SAVE_STEPS=100 EVAL_STEPS=100 \
+MAX_SEQ_LEN=2048 MAX_STEPS="$TRAIN_STEPS" SAVE_STEPS="$SAVE_STEPS" EVAL_STEPS="$EVAL_STEPS" \
 LOG_DIR="$W/logs" PLATEAU=1 \
   ./run_v100.sh train > logs/train_run.log 2>&1
 train_rc=$?
