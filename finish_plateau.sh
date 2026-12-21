@@ -19,13 +19,13 @@ export HF_HOME="$W/.hf"
 cd "$W"
 
 say "=== plateau chain started (pid $$) ==="
-TRAIN_STEPS="${TRAIN_STEPS:-60}"
-EVAL_STEPS="${EVAL_STEPS:-30}"
-SAVE_STEPS="${SAVE_STEPS:-30}"
+TRAIN_STEPS="${TRAIN_STEPS:-400}"
+EVAL_STEPS="${EVAL_STEPS:-100}"
+SAVE_STEPS="${SAVE_STEPS:-100}"
 tg "LFM2.5-8B-A1B Plateau RNN retrain STARTED
 base: LiquidAI/LFM2.5-8B-A1B
 datasets: 6 beatsprom suites, 6700 rows (6365 train / 335 valid)
-V100 SXM3 32GB; ${TRAIN_STEPS} steps planned; ETA ~1.5-2 h
+V100 SXM3 32GB; ${TRAIN_STEPS} steps (~25 s/step, seq 2048); ETA ~3 h
 box: 66.172.10.138 (CloudRift, \$0.278/h)"
 
 # ---- periodic progress reporter -------------------------------------------
