@@ -248,6 +248,11 @@ def graft_plateau(model, hold_bias=4.0, reset_bias=-2.0, cand_std=2e-3, h_scale_
         new.h_scale = nn.Parameter(new.h_scale.detach().to(device=dev, dtype=torch.float32))
         layer.conv = new
         idxs.append(idx)
+    # Probe Triton once here, OUTSIDE any forward/grad-checkpoint region:
+    # probing lazily inside _plateau_step runs a backward pass mid-phase-1 of
+    # gradient checkpointing and raises StopRecomputationError.
+    if idxs:
+        triton_available_on(torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu"))
     return idxs
 
 
