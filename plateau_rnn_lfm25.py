@@ -145,11 +145,11 @@ def triton_available_on(device) -> bool:
         _TRITON_OK = False
         return False
     try:
-        hold = torch.full((1, 8, 128), 0.5, device=device, dtype=torch.float32)
-        reset = torch.full_like(hold, 0.25)
-        cand = torch.full_like(hold, 0.1)
+        hold = torch.full((1, 8, 128), 0.5, device=device, dtype=torch.float32, requires_grad=True)
+        reset = torch.full_like(hold, 0.25).detach().requires_grad_(True)
+        cand = torch.full_like(hold, 0.1).detach().requires_grad_(True)
         y = _PlateauScanFn.apply(hold, reset, cand)
-        (y.sum()).backward()
+        y.sum().backward()
         torch.cuda.synchronize()
         _TRITON_OK = True
     except Exception as exc:  # pragma: no cover - depends on GPU/Triton

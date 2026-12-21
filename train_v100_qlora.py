@@ -193,7 +193,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
 # LoRA target discovery
 # --------------------------------------------------------------------------- #
 
-EXCLUDE_PATTERNS = ("lm_head", "embed_tokens")
+EXCLUDE_PATTERNS = ("lm_head", "embed_tokens", "plateau_proj")
 
 
 def discover_linear_targets(model: torch.nn.Module) -> tuple[List[str], Dict[str, int]]:
