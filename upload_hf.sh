@@ -94,7 +94,7 @@ Ported from the LFM3 plateau work (github.com/dionaditya/lfm3-plateau) to
     y   = C * (conv_out + h_scale * h_seq)
 
 At `h_scale = 0` the layer is numerically identical to the original conv layer.
-The branch is saved separately as `plateau_state.pt` (566 MB, fp32) plus
+The branch is saved separately as `plateau_state.pt` (906 MB, fp32) plus
 `plateau_config.json`; loading requires `plateau_rnn_lfm25.graft_plateau()` and
 `load_plateau_state()` from the training repo (see `load_plateau_model.py`).
 
@@ -137,10 +137,10 @@ truncated at the 2048 cap.
 
 | metric | value |
 |---|---|
-| final train loss | see `train_metrics.json` |
-| eval loss (335 held-out) | see `train_metrics.json` |
-| peak VRAM | see `train_metrics.json` (~19.5 GiB in smoke) |
-| throughput | ~85 s/optimizer step at seq 2048, bs 1 x ga 8 |
+| final train loss | 0.2521 (400 steps, 8,044 s) |
+| eval loss (335 held-out) | 0.1100 (accuracy 97.3 %) |
+| peak VRAM | 19.48 GiB |
+| throughput | ~20 s/optimizer step at seq 2048, bs 1 x ga 8 |
 
 ## Usage
 
@@ -155,7 +155,7 @@ model, tok = load_plateau_model(adapter_dir="<this-repo>", load_in_4bit=True)
 ```
 adapter_model.safetensors     LoRA weights
 adapter_config.json
-plateau_state.pt              Plateau RNN branch (fp32, 566 MB) -- REQUIRED
+plateau_state.pt              Plateau RNN branch (fp32, 906 MB) -- REQUIRED
 plateau_config.json
 tokenizer.json, tokenizer_config.json, chat_template.jinja
 train_metrics.json

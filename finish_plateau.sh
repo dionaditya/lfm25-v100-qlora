@@ -92,10 +92,11 @@ say "UPLOAD_EXIT=$up_rc"
 # ---- 4. verify on Hub ------------------------------------------------------
 ok=0
 for i in $(seq 1 10); do
-  files=$("$W/.venv/bin/python" - <<PY
-import json, urllib.request
+  files=$("$W/.venv/bin/python" - "$REPO" <<'PY'
+import json, sys, urllib.request
+repo=sys.argv[1]
 try:
-    d=json.load(urllib.request.urlopen(f"https://huggingface.co/api/models/{REPO}", timeout=40))
+    d=json.load(urllib.request.urlopen(f"https://huggingface.co/api/models/{repo}", timeout=40))
     print(" ".join(s["rfilename"] for s in d.get("siblings", [])))
 except Exception as e:
     print("ERR", e)
