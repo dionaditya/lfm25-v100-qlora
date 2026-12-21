@@ -168,6 +168,14 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--target-modules", nargs="*", default=None,
                    help="override auto-discovery of nn.Linear leaf names")
 
+    # Plateau-gated RNN branch grafted on the conv layers (port of lfm3-plateau)
+    p.add_argument("--plateau", action="store_true",
+                   help="graft fp32 Plateau RNN branch onto every conv layer and train it")
+    p.add_argument("--hold-bias", type=float, default=4.0)
+    p.add_argument("--reset-bias", type=float, default=-2.0)
+    p.add_argument("--cand-std", type=float, default=2e-3)
+    p.add_argument("--h-scale-init", type=float, default=0.1)
+
     # bookkeeping
     p.add_argument("--logging-steps", type=int, default=5)
     p.add_argument("--save-steps", type=int, default=200)
@@ -305,6 +313,18 @@ def build_model_and_tokenizer(args):
             log(f"loading {args.model_id} in 4-bit NF4 (attn_implementation={attn})")
             model = load_quantized_model(args.model_id, args.hf_token, attn)
             force_eager_experts(model)
+            if getattr(args, "plateau", False):
+                from plateau_rnn_lfm25 import graft_plateau
+                idxs = graft_plateau(
+                    model, hold_bias=args.hold_bias, reset_bias=args.reset_bias,
+                    cand_std=args.cand_std, h_scale_init=args.h_scale_init,
+                )
+                pparams = [p for n, p in model.named_parameters()
+                           if "plateau_proj" in n or "h_scale" in n]
+                log(f"grafted Plateau RNN onto {len(idxs)} conv layers "
+                    f"({sum(p.numel() for p in pparams) / 1e6:.2f}M fp32 params)")
+                if hasattr(model, "enable_input_require_grads"):
+                    model.enable_input_require_grads()
             log(f"loaded: {type(model).__name__} | "
                 f"params={sum(p.numel() for p in model.parameters()) / 1e9:.2f}B | "
                 f"attn={getattr(model.config, '_attn_implementation', attn)} | "
@@ -396,6 +416,33 @@ def build_sft_config(args, assistant_only: bool, n_train: int = 0):
         raise
 
 
+def make_plateau_state_callback(args):
+    """Persist the fp32 Plateau branch next to every PEFT checkpoint."""
+    from transformers import TrainerCallback
+
+    class PlateauStateSaver(TrainerCallback):
+        def _save(self, model, outdir):
+            from plateau_rnn_lfm25 import plateau_state_dict
+            os.makedirs(outdir, exist_ok=True)
+            torch.save(plateau_state_dict(model), os.path.join(outdir, "plateau_state.pt"))
+            with open(os.path.join(outdir, "plateau_config.json"), "w") as f:
+                json.dump({
+                    "hold_bias": args.hold_bias,
+                    "reset_bias": args.reset_bias,
+                    "cand_std": args.cand_std,
+                    "h_scale_init": args.h_scale_init,
+                    "base_model": args.model_id,
+                }, f, indent=2)
+
+        def on_save(self, args, state, control, model=None, **kwargs):
+            if model is not None:
+                self._save(model, os.path.join(
+                    args.output_dir, f"checkpoint-{state.global_step}"))
+            return control
+
+    return PlateauStateSaver()
+
+
 def build_trainer(args, model, tokenizer, train_ds, eval_ds, target_modules: List[str]):
     from peft import LoraConfig
     from trl import SFTTrainer
@@ -417,6 +464,20 @@ def build_trainer(args, model, tokenizer, train_ds, eval_ds, target_modules: Lis
         log("chat template exposes {% generation %} -> assistant_only_loss=True")
 
     sft_args = build_sft_config(args, assistant_only, n_train=len(train_ds))
+    callbacks = make_callbacks()
+
+    if getattr(args, "plateau", False):
+        from peft import get_peft_model
+        # Build the adapter before SFTTrainer so the grafted fp32 Plateau
+        # parameters survive and stay trainable (get_peft_model freezes all
+        # non-LoRA params, so they are re-enabled explicitly here).
+        model = get_peft_model(model, peft_config)
+        for name, param in model.named_parameters():
+            if "plateau_proj" in name or "h_scale" in name:
+                param.requires_grad_(True)
+        log("PEFT adapter attached; Plateau branch trainable")
+        callbacks.append(make_plateau_state_callback(args))
+        peft_config = None
 
     trainer = SFTTrainer(
         model=model,
@@ -425,7 +486,7 @@ def build_trainer(args, model, tokenizer, train_ds, eval_ds, target_modules: Lis
         eval_dataset=eval_ds,
         processing_class=tokenizer,
         peft_config=peft_config,
-        callbacks=make_callbacks(),
+        callbacks=callbacks,
     )
     return trainer
 
@@ -460,6 +521,16 @@ def merge_adapter(args, tokenizer) -> None:
     os.makedirs(args.merged_dir, exist_ok=True)
     merged.save_pretrained(args.merged_dir, safe_serialization=True, max_shard_size="4GB")
     tokenizer.save_pretrained(args.merged_dir)
+    if getattr(args, "plateau", False):
+        import shutil
+        src_state = os.path.join(adapter_dir, "plateau_state.pt")
+        if os.path.exists(src_state):
+            shutil.copy2(src_state, os.path.join(args.merged_dir, "plateau_state.pt"))
+        src_cfg = os.path.join(adapter_dir, "plateau_config.json")
+        if os.path.exists(src_cfg):
+            shutil.copy2(src_cfg, os.path.join(args.merged_dir, "plateau_config.json"))
+        log("copied plateau_state.pt + plateau_config.json into the merged dir "
+            "(serving still needs graft_plateau + load_plateau_state)")
 
     total = 0
     for name in sorted(os.listdir(args.merged_dir)):
@@ -481,6 +552,13 @@ def verify_generation(args, tokenizer) -> None:
     patch_moe_bandwidth()
     model = load_quantized_model(args.merged_dir, args.hf_token, "sdpa")
     force_eager_experts(model)
+    if getattr(args, "plateau", False):
+        state_path = os.path.join(args.merged_dir, "plateau_state.pt")
+        if os.path.exists(state_path):
+            from plateau_rnn_lfm25 import graft_plateau, load_plateau_state
+            graft_plateau(model)
+            load_plateau_state(model, torch.load(state_path, weights_only=False))
+            log(f"loaded Plateau state from {state_path}")
     messages = [{"role": "user", "content": "Write a Python one-liner that reverses a string."}]
     inputs = tokenizer.apply_chat_template(
         messages, add_generation_prompt=True, return_tensors="pt", return_dict=True
@@ -577,6 +655,19 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     trainer.save_model(args.output_dir)
     tokenizer.save_pretrained(args.output_dir)
+    if getattr(args, "plateau", False):
+        from plateau_rnn_lfm25 import plateau_state_dict
+        torch.save(plateau_state_dict(trainer.model),
+                   os.path.join(args.output_dir, "plateau_state.pt"))
+        with open(os.path.join(args.output_dir, "plateau_config.json"), "w") as fh:
+            json.dump({
+                "hold_bias": args.hold_bias,
+                "reset_bias": args.reset_bias,
+                "cand_std": args.cand_std,
+                "h_scale_init": args.h_scale_init,
+                "base_model": args.model_id,
+            }, fh, indent=2)
+        log(f"Plateau state saved ({os.path.getsize(os.path.join(args.output_dir, 'plateau_state.pt')) / 1e6:.1f} MB)")
     metrics = dict(train_result.metrics)
     metrics["peak_vram_gib"] = round(gb(torch.cuda.max_memory_allocated()), 3)
     metrics["trainable_params"] = n_trainable

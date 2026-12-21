@@ -72,7 +72,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 # --------------------------------------------------------------------------- #
 
 THINK_RE = re.compile(
-    r"<(think|thinking|reasoning)>(.*?)</\1>", re.DOTALL | re.IGNORECASE
+    r"<(think|thinking|reasoning|thought)>(.*?)</\1>", re.DOTALL | re.IGNORECASE
 )
 
 # Roles that the LFM2.5 chat template renders verbatim as "<|im_start|>ROLE".
@@ -345,6 +345,36 @@ def cv_hermes_nocot(row: Dict[str, Any]) -> Optional[List[Dict[str, str]]]:
     return msgs
 
 
+def cv_beatsprom_dpo(row: Dict[str, Any]) -> Optional[List[Dict[str, str]]]:
+    """beatsprom/cuda-triton-gpu-kernels-2026: prompt + chosen_response (SFT side)."""
+    q = _as_text(row.get("prompt") or row.get("user_prompt")).strip()
+    a = _as_text(row.get("chosen_response")).strip()
+    if not q or not a:
+        return None
+    thought = _as_text(row.get("thought_chain")).strip()
+    if thought and thought not in a:
+        a = f"{thought}\n\n{a}"
+    return [
+        {"role": "user", "content": q},
+        {"role": "assistant", "content": a},
+    ]
+
+
+def cv_rtl(row: Dict[str, Any]) -> Optional[List[Dict[str, str]]]:
+    """beatsprom/semiconductor-rtl-verilog-chip-design-2026: prompt/thought/chosen."""
+    q = _as_text(row.get("user_prompt") or row.get("prompt")).strip()
+    a = _as_text(row.get("chosen_response")).strip()
+    if not q or not a:
+        return None
+    thought = _as_text(row.get("thought_chain")).strip()
+    if thought and thought not in a:
+        a = f"{thought}\n\n{a}"
+    return [
+        {"role": "user", "content": q},
+        {"role": "assistant", "content": a},
+    ]
+
+
 def cv_commitpack(row: Dict[str, Any], lang: str) -> Optional[List[Dict[str, str]]]:
     """bigcode/commitpackft row -> a file-modification user/assistant turn."""
     old_file = _as_text(row.get("old_file")).strip()
@@ -417,6 +447,19 @@ DATASETS: List[Dict[str, Any]] = [
          languages=COMMITPACK_LANGS),
     dict(key="hermes_nocot", repo="LiteMind/hermes-agent-NoCOT",
          limit=800, converter=cv_hermes_nocot, reservoir=True),
+    # beatsprom autonomous systems suites (code / kernel / RTL)
+    dict(key="beatsprom_gpu_kernel", repo="beatsprom/autonomous-gpu-kernel-triton-cuda-suite-2026",
+         limit=2000, converter=cv_messages),
+    dict(key="beatsprom_ebpf_xdp", repo="beatsprom/autonomous-linux-kernel-ebpf-xdp-suite",
+         limit=1500, converter=cv_messages),
+    dict(key="beatsprom_llvm_mlir", repo="beatsprom/autonomous-llvm-mlir-compiler-suite",
+         limit=1500, converter=cv_messages),
+    dict(key="beatsprom_cuda_triton", repo="beatsprom/cuda-triton-gpu-kernels-2026",
+         limit=800, converter=cv_beatsprom_dpo),
+    dict(key="beatsprom_rtl_verilog", repo="beatsprom/semiconductor-rtl-verilog-chip-design-2026",
+         limit=800, converter=cv_rtl),
+    dict(key="beatsprom_swe_refactor", repo="beatsprom/swe-bench-multi-file-refactoring-sft-dpo-2026",
+         limit=100, converter=cv_rtl),
 ]
 
 

@@ -73,6 +73,14 @@ LORA_R="${LORA_R:-16}"
 LORA_ALPHA="${LORA_ALPHA:-32}"
 MAX_STEPS="${MAX_STEPS:--1}"             # >0 for a smoke run
 LIMIT_SCALE="${LIMIT_SCALE:-1.0}"        # <1 shrinks every dataset (smoke data)
+ONLY_KEYS="${ONLY_KEYS:-}"               # space-separated dataset keys (empty = all)
+PLATEAU="${PLATEAU:-0}"                  # 1 = graft fp32 Plateau RNN branch + train it
+HOLD_BIAS="${HOLD_BIAS:-4.0}"
+RESET_BIAS="${RESET_BIAS:--2.0}"
+CAND_STD="${CAND_STD:-2e-3}"
+H_SCALE_INIT="${H_SCALE_INIT:-0.1}"
+SAVE_STEPS="${SAVE_STEPS:-200}"
+EVAL_STEPS="${EVAL_STEPS:-200}"
 EXTRA_JSONL="${EXTRA_JSONL:-}"
 
 # Torch built for CUDA 12.6 — still ships sm_70 (Volta) kernels.
@@ -287,13 +295,18 @@ stage_data() {
     extra=(--extra-jsonl $EXTRA_JSONL)
   fi
   cd "$WORKDIR"
+  local only=()
+  if [ -n "$ONLY_KEYS" ]; then
+    # shellcheck disable=SC2206
+    only=(--only $ONLY_KEYS)
+  fi
   python prepare_v100_data.py \
       --data-dir "$DATA_DIR" \
       --model-id "$MODEL_ID" \
       --max-seq-len "$MAX_SEQ_LEN" \
       --max-think-tokens "$MAX_THINK_TOKENS" \
       --limit-scale "$LIMIT_SCALE" \
-      "${extra[@]}" 2>&1 | tee "$LOG_DIR/prepare.log"
+      "${only[@]}" "${extra[@]}" 2>&1 | tee "$LOG_DIR/prepare.log"
 
   step "data: result"
   wc -l "$DATA_DIR/train.jsonl" "$DATA_DIR/valid.jsonl"
@@ -328,11 +341,15 @@ stage_train() {
     --lr "$LR"
     --lora-r "$LORA_R"
     --lora-alpha "$LORA_ALPHA"
-    --save-steps 200
-    --eval-steps 200
+    --save-steps "$SAVE_STEPS"
+    --eval-steps "$EVAL_STEPS"
     --logging-steps 5
   )
   [ "$MAX_STEPS" != "-1" ] && args+=(--max-steps "$MAX_STEPS")
+  if [ "$PLATEAU" = "1" ]; then
+    args+=(--plateau --hold-bias "$HOLD_BIAS" --reset-bias "$RESET_BIAS"
+           --cand-std "$CAND_STD" --h-scale-init "$H_SCALE_INIT")
+  fi
 
   nvidia-smi --query-gpu=memory.used --format=csv,noheader
   python train_v100_qlora.py "${args[@]}" 2>&1 | tee "$LOG_DIR/train.log"
@@ -355,7 +372,7 @@ sys.argv = ["train_v100_qlora.py",
             "--merged-dir", "$MERGED_DIR",
             "--max-seq-len", "$MAX_SEQ_LEN",
             "--merge-weights",
-            "--verify-generation"]
+            "--verify-generation"] + (["--plateau"] if "${PLATEAU}" == "1" else [])
 import train_v100_qlora as t
 args = t.parse_args()
 tok = t.load_tokenizer(args.model_id, args.hf_token)
