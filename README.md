@@ -434,3 +434,23 @@ Port of `dionaditya/lfm3-plateau` to `Lfm2MoeShortConv`:
   verify -> Telegram progress -> CloudRift terminate.
 
 Trained model: https://huggingface.co/dionaditya/lfm25-8b-a1b-plateau-qlora-beatsprom
+
+### Running the Plateau model on a Mac (M5 24 GB)
+
+The Plateau branch is not representable in GGUF, so the GGUF/`run_on_mac.sh` path
+above only runs the earlier non-Plateau fine-tune. To run this model you need the
+merged FP16 folder + `plateau_state.pt` through PyTorch on MPS:
+
+```bash
+git clone https://github.com/dionaditya/lfm25-v100-qlora && cd lfm25-v100-qlora
+./run_plateau_mac.sh --check
+sudo sysctl iogpu.wired_limit_mb=20480   # 24 GB M5: leave ~4 GB for macOS
+./run_plateau_mac.sh                     # downloads merged/ (~16.6 GB), chats on MPS
+./run_plateau_mac.sh --prompt "Write a Triton softmax kernel."
+```
+
+Memory: fp16 weights 16.6 GB + Plateau state 0.9 GB (fp32) + KV (12 KiB/token)
++ activations ≈ 19 GB, which fits a 24 GB M5 only with the raised wired limit and
+short contexts (2048–4096 tokens; the model was trained at 2048). `bitsandbytes`
+4-bit is CUDA-only and is not used. Prompt prefill runs the Plateau fallback as a
+Python token loop, so long prompts are slow; decode is interactive.
