@@ -15,7 +15,8 @@ def main():
     ap.add_argument("--model-dir", default=str(Path.home() / "models/lfm25-plateau-mlx"))
     ap.add_argument("--prompt", default=None, help="single prompt, print and exit")
     ap.add_argument("--prompt-file", default=None, help="read single prompt from file")
-    ap.add_argument("--max-tokens", type=int, default=512)
+    ap.add_argument("--max-tokens", type=int, default=-1,
+                    help="max generated tokens; -1 (default) = until EOS")
     ap.add_argument("--temperature", type=float, default=0.2)
     ap.add_argument("--top-p", type=float, default=0.95)
     ap.add_argument("--top-k", type=int, default=80)
@@ -56,7 +57,7 @@ def main():
             last = r
         if last is not None:
             print(f"\n[mlx] generated {last.generation_tokens} tok @ "
-                  f"{last.generation_tps:.1f} tok/s", flush=True)
+                  f"{last.generation_tps:.1f} tok/s ({last.finish_reason})", flush=True)
         else:
             print(flush=True)
         return text
