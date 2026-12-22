@@ -437,12 +437,31 @@ Trained model: https://huggingface.co/dionaditya/lfm25-8b-a1b-plateau-qlora-beat
 
 ### Running the Plateau model on a Mac (M5 24 GB)
 
-The Plateau branch is not representable in GGUF, so the GGUF/`run_on_mac.sh` path
-above only runs the earlier non-Plateau fine-tune. To run this model you need the
-merged FP16 folder + `plateau_state.pt` through PyTorch on MPS:
+Two paths:
+
+**A. 4-bit MLX (recommended, ~6 GB RAM).** The Plateau branch is ported to MLX
+(`plateau_mlx.py`); the converter streams the merged checkpoint layer by layer
+into a 4-bit MLX directory (MoE experts + dense 4-bit, router gate 8-bit,
+Plateau branch fp32, embeddings fp16):
 
 ```bash
 git clone https://github.com/dionaditya/lfm25-v100-qlora && cd lfm25-v100-qlora
+./run_plateau_mlx_mac.sh --check
+./run_plateau_mlx_mac.sh                    # download merged (16.6 GB) -> convert (~6 GB) -> chat
+./run_plateau_mlx_mac.sh --prompt "Write a Triton softmax kernel."
+```
+
+Conversion keeps only ~1–2 GB of source weights in RAM at a time, so it fits a
+24 GB Mac. After conversion, `~/models/lfm25-plateau-mlx/merged/` and
+`plateau_state.safetensors` can be deleted to reclaim ~17 GB. Chat uses
+`run_plateau_mlx.py` (mlx-lm `stream_generate`, chat template, temp 0.2 / top-k 80).
+
+**B. Full-fidelity PyTorch MPS (17.5 GB weights).** The Plateau branch is not
+representable in GGUF, so the GGUF/`run_on_mac.sh` path above only runs the
+earlier non-Plateau fine-tune. The PyTorch path needs the merged FP16 folder +
+`plateau_state.pt`:
+
+```bash
 ./run_plateau_mac.sh --check
 sudo sysctl iogpu.wired_limit_mb=20480   # 24 GB M5: leave ~4 GB for macOS
 ./run_plateau_mac.sh                     # downloads merged/ (~16.6 GB), chats on MPS
@@ -454,3 +473,7 @@ Memory: fp16 weights 16.6 GB + Plateau state 0.9 GB (fp32) + KV (12 KiB/token)
 short contexts (2048–4096 tokens; the model was trained at 2048). `bitsandbytes`
 4-bit is CUDA-only and is not used. Prompt prefill runs the Plateau fallback as a
 Python token loop, so long prompts are slow; decode is interactive.
+
+MLX validation: on a tiny Lfm2Moe model the ported MLX model matches the PyTorch
+logits to 2.4e-7 max abs diff, cached decode/chunked prefill matches uncached
+logits to 0.0, and a 4-bit conversion loads strict and keeps the same argmax.
